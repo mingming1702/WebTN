@@ -144,3 +144,37 @@ test('storage repository deletes sample exam locally and does not resurrect dele
   assert.equal(list.length, 4);
   assert.equal(postCalls.length, 0);
 });
+
+test('storage repository falls back to local sample exams and submissions when Supabase fails to fetch', async () => {
+  const localStore = createMemoryStorage();
+  localStore.setItem(
+    'tv_cloud_config_v1',
+    JSON.stringify({ supabaseUrl: 'https://paused.supabase.co', supabaseAnonKey: 'sb_publishable_123' })
+  );
+
+  const failingFetch = async () => {
+    throw new TypeError('Failed to fetch');
+  };
+
+  const repo = createStorageRepository({ localStore, sessionStore: createMemoryStorage(), fetchImpl: failingFetch });
+  const exams = await repo.listExams();
+  assert.equal(exams.length, 5);
+
+  await repo.saveSubmission({
+    id: 'sub_offline_1',
+    examId: exams[0].id,
+    examTitle: exams[0].title,
+    studentName: 'Minh Anh',
+    studentClass: '',
+    correctCount: 25,
+    totalQuestions: 30,
+    score: 25,
+    elapsedSeconds: 500,
+    answers: {},
+    submittedAt: '2026-12-26T12:00:00.000Z'
+  });
+
+  const mine = await repo.listMySubmissions();
+  assert.equal(mine.length, 1);
+  assert.equal(mine[0].id, 'sub_offline_1');
+});

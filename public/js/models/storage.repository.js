@@ -165,6 +165,23 @@ export function createStorageRepository({
     return exams;
   }
 
+  function isReachabilityError(err) {
+    if (!err) return false;
+    if (err.name === 'TypeError') return true;
+    const msg = String(err.message || '');
+    return /failed to fetch|networkerror|load failed|fetch|supabase error \((502|503|504|540)\)/i.test(msg);
+  }
+
+  function readLocalSubmissions(examId = '') {
+    ensureLocalSeed();
+    let list = readLocalJson(STORAGE_KEYS.SUBMISSIONS, []);
+    list.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
+    if (examId) {
+      list = list.filter((s) => s.examId === examId);
+    }
+    return list;
+  }
+
   async function supabaseFetch(cfg, path, options = {}) {
     if (!fetchImpl) throw new Error('Fetch API is not available.');
     const headers = {
@@ -295,48 +312,56 @@ export function createStorageRepository({
       let exams = [];
 
       if (cfg.mode === 'supabase') {
-        let rows = (await supabaseFetch(cfg, 'exams?select=*&order=created_at.desc')) || [];
-        const legacyRows = rows.filter((r) => LEGACY_SAMPLE_EXAM_IDS.has(r.id));
+        try {
+          let rows = (await supabaseFetch(cfg, 'exams?select=*&order=created_at.desc')) || [];
+          const legacyRows = rows.filter((r) => LEGACY_SAMPLE_EXAM_IDS.has(r.id));
 
-        if (legacyRows.length > 0) {
-          await Promise.all(
-            legacyRows.map((r) =>
-              supabaseFetch(cfg, `exams?id=eq.${encodeURIComponent(r.id)}`, { method: 'DELETE' })
-            )
-          );
+          if (legacyRows.length > 0) {
+            await Promise.all(
+              legacyRows.map((r) =>
+                supabaseFetch(cfg, `exams?id=eq.${encodeURIComponent(r.id)}`, { method: 'DELETE' })
+              )
+            );
+          }
+
+          const nonLegacyRows = rows.filter((r) => !LEGACY_SAMPLE_EXAM_IDS.has(r.id));
+          const existingMap = new Map(nonLegacyRows.map((r) => [r.id, r]));
+          const deletedIds = getDeletedSampleIds();
+          const isFreshEmptyDb = nonLegacyRows.length === 0;
+
+          // Only insert missing sample exams when the DB is completely empty so deletions on one device
+          // are not silently resurrected by another device. Existing samples still upgrade if outdated.
+          const samplesToSync = SAMPLE_EXAMS.filter((s) => {
+            if (deletedIds.has(s.id)) return false;
+            const existing = existingMap.get(s.id);
+            if (!existing) return isFreshEmptyDb;
+            return !existing.updated_at || existing.updated_at < SAMPLE_CONTENT_VERSION;
+          });
+
+          if (samplesToSync.length > 0) {
+            await Promise.all(
+              samplesToSync.map((sample) =>
+                supabaseFetch(cfg, 'exams?on_conflict=id', {
+                  method: 'POST',
+                  headers: { Prefer: 'resolution=merge-duplicates' },
+                  body: JSON.stringify(mapAppExamToDb(sample))
+                })
+              )
+            );
+          }
+
+          if (legacyRows.length > 0 || samplesToSync.length > 0) {
+            rows = (await supabaseFetch(cfg, 'exams?select=*&order=created_at.desc')) || [];
+          }
+
+          exams = rows.map(mapDbExamToApp);
+        } catch (err) {
+          if (isReachabilityError(err)) {
+            exams = ensureLocalSeed();
+          } else {
+            throw err;
+          }
         }
-
-        const nonLegacyRows = rows.filter((r) => !LEGACY_SAMPLE_EXAM_IDS.has(r.id));
-        const existingMap = new Map(nonLegacyRows.map((r) => [r.id, r]));
-        const deletedIds = getDeletedSampleIds();
-        const isFreshEmptyDb = nonLegacyRows.length === 0;
-
-        // Only insert missing sample exams when the DB is completely empty so deletions on one device
-        // are not silently resurrected by another device. Existing samples still upgrade if outdated.
-        const samplesToSync = SAMPLE_EXAMS.filter((s) => {
-          if (deletedIds.has(s.id)) return false;
-          const existing = existingMap.get(s.id);
-          if (!existing) return isFreshEmptyDb;
-          return !existing.updated_at || existing.updated_at < SAMPLE_CONTENT_VERSION;
-        });
-
-        if (samplesToSync.length > 0) {
-          await Promise.all(
-            samplesToSync.map((sample) =>
-              supabaseFetch(cfg, 'exams?on_conflict=id', {
-                method: 'POST',
-                headers: { Prefer: 'resolution=merge-duplicates' },
-                body: JSON.stringify(mapAppExamToDb(sample))
-              })
-            )
-          );
-        }
-
-        if (legacyRows.length > 0 || samplesToSync.length > 0) {
-          rows = (await supabaseFetch(cfg, 'exams?select=*&order=created_at.desc')) || [];
-        }
-
-        exams = rows.map(mapDbExamToApp);
       } else {
         exams = ensureLocalSeed();
       }
@@ -400,18 +425,21 @@ export function createStorageRepository({
       let list = [];
 
       if (cfg.mode === 'supabase') {
-        const query = examId
-          ? `submissions?exam_id=eq.${encodeURIComponent(examId)}&select=*&order=submitted_at.desc`
-          : 'submissions?select=*&order=submitted_at.desc';
-        const rows = await supabaseFetch(cfg, query);
-        list = (rows || []).map(mapDbSubmissionToApp);
-      } else {
-        ensureLocalSeed();
-        list = readLocalJson(STORAGE_KEYS.SUBMISSIONS, []);
-        list.sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt));
-        if (examId) {
-          list = list.filter((s) => s.examId === examId);
+        try {
+          const query = examId
+            ? `submissions?exam_id=eq.${encodeURIComponent(examId)}&select=*&order=submitted_at.desc`
+            : 'submissions?select=*&order=submitted_at.desc';
+          const rows = await supabaseFetch(cfg, query);
+          list = (rows || []).map(mapDbSubmissionToApp);
+        } catch (err) {
+          if (isReachabilityError(err)) {
+            list = readLocalSubmissions(examId);
+          } else {
+            throw err;
+          }
         }
+      } else {
+        list = readLocalSubmissions(examId);
       }
 
       return list;
@@ -441,12 +469,16 @@ export function createStorageRepository({
     async saveSubmission(submission) {
       const cfg = await this.getStorageMode();
       if (cfg.mode === 'supabase') {
-        await supabaseFetch(cfg, 'submissions', {
-          method: 'POST',
-          body: JSON.stringify(mapAppSubmissionToDb(submission))
-        });
-        addMySubmissionId(submission.id);
-        return submission;
+        try {
+          await supabaseFetch(cfg, 'submissions', {
+            method: 'POST',
+            body: JSON.stringify(mapAppSubmissionToDb(submission))
+          });
+          addMySubmissionId(submission.id);
+          return submission;
+        } catch (err) {
+          if (!isReachabilityError(err)) throw err;
+        }
       }
 
       ensureLocalSeed();
