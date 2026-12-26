@@ -94,6 +94,7 @@ export function createStorageRepository({
   fetchImpl = typeof fetch !== 'undefined' ? fetch.bind(globalThis) : null
 } = {}) {
   let cachedRuntimeConfig = null;
+  let lastCloudFallbackError = '';
 
   function readLocalJson(key, fallback) {
     if (!localStore) return fallback;
@@ -215,6 +216,7 @@ export function createStorageRepository({
     }
 
     const contentType = res.headers.get('content-type') || '';
+    lastCloudFallbackError = '';
     if (contentType.includes('application/json')) {
       return res.json();
     }
@@ -222,6 +224,12 @@ export function createStorageRepository({
   }
 
   return {
+    getCloudStatus() {
+      return {
+        reachable: !lastCloudFallbackError,
+        error: lastCloudFallbackError
+      };
+    },
     getTeacherPin() {
       const stored = localStore?.getItem(STORAGE_KEYS.TEACHER_PIN);
       return stored && stored !== '1234' ? stored : '1702';
@@ -357,6 +365,7 @@ export function createStorageRepository({
           exams = rows.map(mapDbExamToApp);
         } catch (err) {
           if (isReachabilityError(err)) {
+            lastCloudFallbackError = err.message || 'Failed to fetch';
             exams = ensureLocalSeed();
           } else {
             throw err;
@@ -433,6 +442,7 @@ export function createStorageRepository({
           list = (rows || []).map(mapDbSubmissionToApp);
         } catch (err) {
           if (isReachabilityError(err)) {
+            lastCloudFallbackError = err.message || 'Failed to fetch';
             list = readLocalSubmissions(examId);
           } else {
             throw err;
@@ -477,7 +487,11 @@ export function createStorageRepository({
           addMySubmissionId(submission.id);
           return submission;
         } catch (err) {
-          if (!isReachabilityError(err)) throw err;
+          if (isReachabilityError(err)) {
+            lastCloudFallbackError = err.message || 'Failed to fetch';
+          } else {
+            throw err;
+          }
         }
       }
 

@@ -25,6 +25,7 @@ export class TeacherView {
       teacherApp: document.getElementById('teacherApp'),
       teacherStorageBadge: document.getElementById('teacherStorageBadge'),
       localModeNotice: document.getElementById('localModeNotice'),
+      cloudFallbackNotice: document.getElementById('cloudFallbackNotice'),
 
       tabExams: document.getElementById('tabExams'),
       tabScores: document.getElementById('tabScores'),
@@ -182,7 +183,10 @@ export class TeacherView {
     this.els.searchScoreStudent.addEventListener('input', (e) => {
       this.scoresVm.setSearchQuery(e.target.value);
     });
-    this.els.refreshScoresBtn.addEventListener('click', () => this.scoresVm.loadScores());
+    this.els.refreshScoresBtn.addEventListener('click', async () => {
+      await this.scoresVm.loadScores();
+      this._renderCloudHealth();
+    });
     this.els.exportCsvBtn.addEventListener('click', () => {
       const csv = this.scoresVm.buildCsvContent();
       if (!csv) {
@@ -243,7 +247,8 @@ export class TeacherView {
   async onUnlocked() {
     this.settingsVm.loadConfig();
     await this.authVm.refreshStorageMode();
-    await this.examsVm.loadExams();
+    await Promise.all([this.examsVm.loadExams(), this.scoresVm.loadScores()]);
+    this._renderCloudHealth();
   }
 
   switchMainTab(tabName) {
@@ -254,6 +259,27 @@ export class TeacherView {
     this.els.tabExams.classList.toggle('hidden', tabName !== 'exams');
     this.els.tabScores.classList.toggle('hidden', tabName !== 'scores');
     this.els.tabSettings.classList.toggle('hidden', tabName !== 'settings');
+  }
+
+  _renderCloudHealth() {
+    const mode = this.authVm.state.storageMode;
+    const isCloud = mode?.mode === 'supabase';
+    const cloudStatus = this.authVm.repository.getCloudStatus?.() || { reachable: true, error: '' };
+
+    if (isCloud && !cloudStatus.reachable) {
+      this.els.teacherStorageBadge.textContent = 'Supabase đang tạm dừng / Mất kết nối';
+      this.els.teacherStorageBadge.className = 'badge badge-amber';
+      this.els.cloudFallbackNotice.classList.remove('hidden');
+    } else if (isCloud) {
+      this.els.teacherStorageBadge.textContent = 'Đồng bộ Cloud (Supabase)';
+      this.els.teacherStorageBadge.className = 'badge badge-green';
+      this.els.cloudFallbackNotice.classList.add('hidden');
+    } else {
+      this.els.teacherStorageBadge.textContent = 'Lưu cục bộ (LocalStorage)';
+      this.els.teacherStorageBadge.className = 'badge badge-blue';
+      this.els.cloudFallbackNotice.classList.add('hidden');
+    }
+    this.els.localModeNotice.classList.toggle('hidden', isCloud);
   }
 
   _renderAuth(state) {
@@ -268,14 +294,15 @@ export class TeacherView {
       this.els.pinError.classList.add('hidden');
     }
 
-    const isCloud = state.storageMode?.mode === 'supabase';
-    this.els.teacherStorageBadge.textContent = isCloud ? 'Đồng bộ Cloud (Supabase)' : 'Lưu cục bộ (LocalStorage)';
-    this.els.teacherStorageBadge.className = isCloud ? 'badge badge-green' : 'badge badge-blue';
-    this.els.localModeNotice.classList.toggle('hidden', isCloud);
+    this._renderCloudHealth();
   }
 
   _renderExamsList(state) {
     this._syncScoreExamFilter(state.exams);
+    this._renderCloudHealth();
+    if (this.scoresVm.state.submissions.length > 0) {
+      this._renderScores(this.scoresVm.state);
+    }
 
     if (state.loading) {
       this.els.teacherExamList.innerHTML = `
@@ -352,6 +379,7 @@ export class TeacherView {
   }
 
   _renderScores(state) {
+    this._renderCloudHealth();
     const exams = this.examsVm.state.exams;
     const { stats, topWrong } = this.scoresVm.getDashboardAnalytics(exams);
 
@@ -396,7 +424,21 @@ export class TeacherView {
     }
 
     const groups = this.scoresVm.getGroupedSubmissions(exams);
-    if (!groups.length) {
+    if (state.loading) {
+      this.els.scoresGroupedContainer.innerHTML = `
+        <div class="card">
+          <div class="card-body" style="text-align:center; padding:32px; color:var(--text-secondary);">
+            Đang tải bảng điểm học sinh...
+          </div>
+        </div>
+      `;
+    } else if (state.error) {
+      this.els.scoresGroupedContainer.innerHTML = `
+        <div class="alert alert-warning">
+          <span>Không thể tải bảng điểm từ Supabase: ${escapeHtml(state.error)}</span>
+        </div>
+      `;
+    } else if (!groups.length) {
       this.els.scoresGroupedContainer.innerHTML = `
         <div class="card">
           <div class="card-body" style="text-align:center; padding:32px; color:var(--text-muted);">

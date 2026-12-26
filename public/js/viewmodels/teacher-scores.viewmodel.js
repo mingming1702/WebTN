@@ -7,6 +7,7 @@ export class TeacherScoresViewModel extends BaseViewModel {
   constructor(repository = defaultRepository) {
     super({
       loading: false,
+      error: '',
       submissions: [],
       filterExamId: '',
       searchQuery: '',
@@ -20,12 +21,12 @@ export class TeacherScoresViewModel extends BaseViewModel {
   }
 
   async loadScores() {
-    this.setState({ loading: true });
+    this.setState({ loading: true, error: '' });
     try {
       const submissions = await this.repository.listSubmissions();
-      this.setState({ loading: false, submissions });
-    } catch {
-      this.setState({ loading: false });
+      this.setState({ loading: false, error: '', submissions });
+    } catch (err) {
+      this.setState({ loading: false, error: err?.message || 'Không tải được bảng điểm học sinh.' });
     }
   }
 
